@@ -3,6 +3,7 @@
 //! Only paths that do not need the 644 MB checkpoint run here, so the suite stays fast and
 //! green on a clean clone.
 
+use std::io::Write;
 use std::process::{Command, Stdio};
 
 fn binary() -> &'static str {
@@ -52,6 +53,109 @@ fn empty_stdin_exits_one() {
     assert_eq!(output.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("invalid input"), "{stderr}");
+}
+
+/// `--stdin` must be a real flag: a valid NDJSON batch parses before the model
+/// loads, so a missing checkpoint surfaces as exit 6, not a usage error.
+#[test]
+fn similarity_stdin_batch_reaches_model_load() {
+    let mut child = Command::new(binary())
+        .args([
+            "similarity",
+            "--stdin",
+            "--model",
+            "/nonexistent/eg-judge-model",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn");
+    child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(b"{\"text_a\":\"a\",\"text_b\":\"b\"}\n")
+        .expect("write");
+    let output = child.wait_with_output().expect("wait");
+    assert_eq!(output.status.code(), Some(6));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("model error"), "{stderr}");
+}
+
+#[test]
+fn malformed_stdin_batch_exits_one_before_model_load() {
+    let mut child = Command::new(binary())
+        .args([
+            "judge-duplicate",
+            "--stdin",
+            "--model",
+            "/nonexistent/eg-judge-model",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn");
+    child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(b"not json\n")
+        .expect("write");
+    let output = child.wait_with_output().expect("wait");
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("line 1"), "{stderr}");
+}
+
+/// The similarity stdin shape is `{"text_a","text_b"}`; the supersede shape
+/// must not leak into it.
+#[test]
+fn similarity_stdin_rejects_the_supersede_shape() {
+    let mut child = Command::new(binary())
+        .args([
+            "similarity",
+            "--stdin",
+            "--model",
+            "/nonexistent/eg-judge-model",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn");
+    child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(b"{\"old_note\":\"o\",\"new_note\":\"n\"}\n")
+        .expect("write");
+    let output = child.wait_with_output().expect("wait");
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("missing field 'text_a'"), "{stderr}");
+}
+
+#[test]
+fn empty_batch_stdin_exits_one() {
+    let output = Command::new(binary())
+        .args([
+            "judge-duplicate",
+            "--stdin",
+            "--model",
+            "/nonexistent/eg-judge-model",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn")
+        .wait_with_output()
+        .expect("wait");
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("no pairs on stdin"), "{stderr}");
 }
 
 #[test]

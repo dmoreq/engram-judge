@@ -44,13 +44,21 @@ cargo run --release -- similarity \
 on stdin. `embed --text ...` prints the pooled vector for a cache index. `bench --corpus FILE`
 runs a labelled JSONL corpus and reports F1, ECE and latency percentiles.
 
+## Stdin batch (`--stdin`)
+
+`judge-duplicate`, `judge-supersede`, and `similarity` accept `--stdin`: read newline-delimited
+JSON, one pair per line, and print one verdict line per pair in the same order. Shapes:
+`{"code_a","code_b"}`, `{"old_note","new_note"}`, `{"text_a","text_b"}`. With more than one
+pair, every verdict line carries `"index"`. The stdin payload is capped at 1 MiB. One invocation
+loads the checkpoint once, so a batch of N pairs pays the cold start cost one time.
+
 ## Contract
 
 | item | value |
 | --- | --- |
-| stdout | exactly one JSON line |
+| stdout | one JSON line per pair (one without `--stdin`) |
 | exit `0` | verdict produced |
-| exit `1` | malformed input (empty text, bad JSON, bad recipe or device) |
+| exit `1` | malformed input (empty text, bad JSON, bad recipe or device, stdin over 1 MiB) |
 | exit `2` | invalid CLI usage (clap) |
 | exit `6` | model, tokenizer, I/O or device failure |
 | network | none |
@@ -58,6 +66,14 @@ runs a labelled JSONL corpus and reports F1, ECE and latency percentiles.
 
 `--device auto|cpu|metal` selects the backend; a Metal failure warns on stderr and falls back to
 CPU. `--dtype f32|f16` picks the weight dtype. `--max-len` caps tokens per side (default 512).
+
+## Calibration
+
+The shipped `owl-int4` checkpoint carries `recipe.json` (recall-first cosine threshold 0.106,
+fitted on `pairs.jsonl` + `bigclonebench_400.jsonl`: combined F1 0.800, duplicate recall 0.983,
+wrong-reject rate 2.9%). The judge is a reuse filter that must not drop real candidates, so the
+recipe minimises false rejects instead of maximising F1. Pass `--recipe FILE` to override, or
+replace `recipe.json` next to the checkpoint. Full numbers: `docs/bench/owl-int4-similarity.json`.
 
 ## Other checkpoints
 

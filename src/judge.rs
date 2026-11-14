@@ -68,9 +68,13 @@ impl Question {
 pub struct Verdict {
     pub decision: &'static str,
     pub probability: f32,
+    pub threshold: f32,
     pub calibrated: bool,
     pub latency_ms: f64,
     pub device: &'static str,
+    /// Position in a `--stdin` NDJSON batch; absent for a single pair.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub index: Option<usize>,
     /// Raw `noul` logits; present only with `--with-logits` so the default line stays stable.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub logits: Option<Vec<f32>>,
@@ -165,9 +169,11 @@ impl Judge {
                 question.negative()
             },
             probability: round3(probability),
+            threshold: self.threshold,
             calibrated: self.calibrated,
             latency_ms: round1(latency_ms),
             device: self.model.device_name(),
+            index: None,
             logits: Some(logits),
         })
     }
@@ -233,6 +239,12 @@ pub struct DuplicateRequest {
 pub struct SupersedeRequest {
     pub old_note: String,
     pub new_note: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct TextRequest {
+    pub text_a: String,
+    pub text_b: String,
 }
 
 #[cfg(test)]

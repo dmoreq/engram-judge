@@ -1,6 +1,6 @@
 [package]
 name = "engram-judge"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2021"
 description = "Offline semantic judge for engram gray-zone reuse and memory verdicts."
 license = "MIT OR Apache-2.0"

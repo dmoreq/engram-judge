@@ -51,6 +51,12 @@ pub enum Command {
         /// Read snippet B from a file
         #[arg(long, value_name = "FILE")]
         code_b_file: Option<PathBuf>,
+        /// Read NDJSON pairs from stdin (one pair per line)
+        #[arg(
+            long,
+            conflicts_with_all = ["code_a", "code_b", "code_a_file", "code_b_file"]
+        )]
+        stdin: bool,
         /// Decision threshold for P(duplicate); overrides the recipe
         #[arg(long, value_name = "P")]
         threshold: Option<f32>,
@@ -72,6 +78,12 @@ pub enum Command {
         /// Read the new note from a file
         #[arg(long, value_name = "FILE")]
         new_note_file: Option<PathBuf>,
+        /// Read NDJSON pairs from stdin (one pair per line)
+        #[arg(
+            long,
+            conflicts_with_all = ["old_note", "new_note", "old_note_file", "new_note_file"]
+        )]
+        stdin: bool,
         /// Decision threshold for P(supersede); overrides the recipe
         #[arg(long, value_name = "P")]
         threshold: Option<f32>,
@@ -93,6 +105,12 @@ pub enum Command {
         /// Read the second text from a file
         #[arg(long, value_name = "FILE")]
         text_b_file: Option<PathBuf>,
+        /// Read NDJSON pairs from stdin (one pair per line)
+        #[arg(
+            long,
+            conflicts_with_all = ["text_a", "text_b", "text_a_file", "text_b_file"]
+        )]
+        stdin: bool,
         /// Cosine threshold for the duplicate call
         #[arg(long, value_name = "P")]
         threshold: Option<f32>,

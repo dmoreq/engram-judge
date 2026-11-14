@@ -23,6 +23,9 @@ pub struct SimilarityVerdict {
     pub threshold: f32,
     pub latency_ms: f64,
     pub device: &'static str,
+    /// Position in a `--stdin` NDJSON batch; absent for a single pair.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub index: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub embedding: Option<Vec<f32>>,
 }
@@ -91,6 +94,7 @@ impl BiEncoder {
             threshold: self.threshold,
             latency_ms: (latency_ms * 10.0).round() / 10.0,
             device: self.model.device_name(),
+            index: None,
             embedding: None,
         })
     }

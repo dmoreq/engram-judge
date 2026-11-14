@@ -1,17 +1,21 @@
 //! Subcommand execution: resolve inputs, load once, print one JSON line.
+//!
+//! `--stdin` switches to an NDJSON batch: one pair per line, one verdict line
+//! per pair, a single model load for the whole batch.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use serde_json::json;
 
+use crate::batch::{self, PairInput};
 use crate::bench;
 use crate::bi_encoder::BiEncoder;
 use crate::cli::{Cli, Command};
 use crate::corpus;
 use crate::device::DevicePreference;
 use crate::error::{Error, Result};
-use crate::judge::{DuplicateRequest, Judge, Question, SupersedeRequest, Verdict};
+use crate::judge::{DuplicateRequest, Judge, Question, SupersedeRequest, TextRequest, Verdict};
 use crate::recipe::Recipe;
 
 pub fn run(cli: Cli) -> Result<()> {
@@ -49,13 +53,28 @@ pub fn run(cli: Cli) -> Result<()> {
         Command::Embed { .. } => {
             return embed_command(&model_dir, preference, dtype, &cli.command);
         }
-        Command::Bench { .. } => {}
+        Command::Bench { threshold, .. } => {
+            // The head path classifies with this threshold without loading it through
+            // the validated judge/encoder constructors, so check it here.
+            if let Some(value) = threshold {
+                if !(0.0..=1.0).contains(value) {
+                    return Err(Error::Input(format!(
+                        "threshold must be in [0, 1], got {value}"
+                    )));
+                }
+            }
+        }
     }
-    // Read and validate caller input before touching the 644 MB checkpoint: a malformed
+    // Read and validate caller input before touching the checkpoint: a malformed
     // request must exit 1 without paying the load cost.
-    let prepared = match &cli.command {
-        Command::DeviceInfo | Command::Bench { .. } => None,
-        _ => Some(judge_inputs(&cli.command)?),
+    let batch = batch_input(&cli.command)?;
+    let prepared = if batch.is_some() {
+        None
+    } else {
+        match &cli.command {
+            Command::DeviceInfo | Command::Bench { .. } => None,
+            _ => Some(judge_inputs(&cli.command)?),
+        }
     };
     let mut judge = Judge::load(&model_dir, preference, &recipe, dtype)?;
     if cli.device_info {
@@ -98,6 +117,20 @@ pub fn run(cli: Cli) -> Result<()> {
         println!("{line}");
         return Ok(());
     }
+    if let Some((question, pairs, with_logits)) = batch {
+        let multi = pairs.len() > 1;
+        for (index, pair) in pairs.iter().enumerate() {
+            let mut verdict = judge.judge(question, &pair.a, &pair.b)?;
+            if multi {
+                verdict.index = Some(index);
+            }
+            if !with_logits {
+                verdict.logits = None;
+            }
+            print_verdict(&verdict)?;
+        }
+        return Ok(());
+    }
     let (question, first, second, with_logits) =
         prepared.expect("judge commands always prepare their input");
     let mut verdict = judge.judge(question, &first, &second)?;
@@ -105,6 +138,29 @@ pub fn run(cli: Cli) -> Result<()> {
         verdict.logits = None;
     }
     print_verdict(&verdict)
+}
+
+/// Parse `--stdin` NDJSON for the head-path subcommands. `similarity` handles
+/// its own batch inside `similarity_command` because it loads the bi-encoder.
+fn batch_input(command: &Command) -> Result<Option<(Question, Vec<PairInput>, bool)>> {
+    let (question, kind, with_logits) = match command {
+        Command::JudgeDuplicate {
+            stdin: true,
+            with_logits,
+            ..
+        } => (Question::Duplicate, "code", *with_logits),
+        Command::JudgeSupersede {
+            stdin: true,
+            with_logits,
+            ..
+        } => (Question::Supersede, "note", *with_logits),
+        _ => return Ok(None),
+    };
+    let pairs = batch::read_stdin_pairs(kind)?;
+    for pair in &pairs {
+        checked(&pair.a, &pair.b)?;
+    }
+    Ok(Some((question, pairs, with_logits)))
 }
 
 fn judge_inputs(command: &Command) -> Result<(Question, String, String, bool)> {
@@ -117,7 +173,14 @@ fn judge_inputs(command: &Command) -> Result<(Question, String, String, bool)> {
             with_logits,
             ..
         } => {
-            let (first, second) = read_pair(code_a, code_b, code_a_file, code_b_file, "code")?;
+            let (first, second) = read_pair(
+                code_a,
+                code_b,
+                code_a_file,
+                code_b_file,
+                "--code-a/--code-b",
+                "code",
+            )?;
             checked(&first, &second)?;
             Ok((Question::Duplicate, first, second, *with_logits))
         }
@@ -129,8 +192,14 @@ fn judge_inputs(command: &Command) -> Result<(Question, String, String, bool)> {
             with_logits,
             ..
         } => {
-            let (first, second) =
-                read_pair(old_note, new_note, old_note_file, new_note_file, "note")?;
+            let (first, second) = read_pair(
+                old_note,
+                new_note,
+                old_note_file,
+                new_note_file,
+                "--old-note/--new-note",
+                "note",
+            )?;
             checked(&first, &second)?;
             Ok((Question::Supersede, first, second, *with_logits))
         }
@@ -155,13 +224,37 @@ fn similarity_command(
         text_b,
         text_a_file,
         text_b_file,
+        stdin,
         max_len,
         ..
     } = command
     else {
         unreachable!("similarity_command called with another subcommand")
     };
-    let (first, second) = read_pair(text_a, text_b, text_a_file, text_b_file, "text")?;
+    if *stdin {
+        let pairs = batch::read_stdin_pairs("text")?;
+        for pair in &pairs {
+            checked(&pair.a, &pair.b)?;
+        }
+        let mut encoder = BiEncoder::load(dir, preference, dtype, threshold, *max_len)?;
+        let multi = pairs.len() > 1;
+        for (index, pair) in pairs.iter().enumerate() {
+            let mut verdict = encoder.similarity(&pair.a, &pair.b)?;
+            if multi {
+                verdict.index = Some(index);
+            }
+            println!("{}", serde_json::to_string(&verdict)?);
+        }
+        return Ok(());
+    }
+    let (first, second) = read_pair(
+        text_a,
+        text_b,
+        text_a_file,
+        text_b_file,
+        "--text-a/--text-b",
+        "text",
+    )?;
     checked(&first, &second)?;
     let mut encoder = BiEncoder::load(dir, preference, dtype, threshold, *max_len)?;
     let verdict = encoder.similarity(&first, &second)?;
@@ -238,12 +331,14 @@ fn resolve_model_dir(explicit: Option<PathBuf>) -> Result<PathBuf> {
         .join("model"))
 }
 
-/// Resolve `--flag`, `--flag-file` or a stdin JSON document.
+/// Resolve inline flags, `*-file` flags, or (as the last resort) a single JSON
+/// pair on stdin. `--stdin` batches go through `batch::read_stdin_pairs`.
 fn read_pair(
     first_inline: &Option<String>,
     second_inline: &Option<String>,
     first_file: &Option<PathBuf>,
     second_file: &Option<PathBuf>,
+    flags: &str,
     kind: &str,
 ) -> Result<(String, String)> {
     if first_inline.is_none()
@@ -257,7 +352,7 @@ fn read_pair(
             .map_err(|e| Error::Input(format!("stdin: {e}")))?;
         if buffer.trim().is_empty() {
             return Err(Error::Input(format!(
-                "no input: pass --{kind}-a/--{kind}-b, their *-file forms, or JSON on stdin"
+                "no input: pass {flags}, their *-file forms, or JSON on stdin"
             )));
         }
         return match kind {
@@ -265,15 +360,35 @@ fn read_pair(
                 let request: DuplicateRequest = serde_json::from_str(&buffer)?;
                 Ok((request.code_a, request.code_b))
             }
-            _ => {
+            "note" => {
                 let request: SupersedeRequest = serde_json::from_str(&buffer)?;
                 Ok((request.old_note, request.new_note))
             }
+            _ => {
+                let request: TextRequest = serde_json::from_str(&buffer)?;
+                Ok((request.text_a, request.text_b))
+            }
         };
     }
-    let first = read_one(first_inline, first_file, &format!("{kind} a"))?;
-    let second = read_one(second_inline, second_file, &format!("{kind} b"))?;
+    let first = read_one(first_inline, first_file, first_label(kind))?;
+    let second = read_one(second_inline, second_file, second_label(kind))?;
     Ok((first, second))
+}
+
+fn first_label(kind: &str) -> &'static str {
+    match kind {
+        "code" => "snippet A",
+        "note" => "old note",
+        _ => "first text",
+    }
+}
+
+fn second_label(kind: &str) -> &'static str {
+    match kind {
+        "code" => "snippet B",
+        "note" => "new note",
+        _ => "second text",
+    }
 }
 
 fn read_one(inline: &Option<String>, file: &Option<PathBuf>, label: &str) -> Result<String> {
