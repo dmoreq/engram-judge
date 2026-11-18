@@ -14,6 +14,7 @@ pub mod judge;
 pub mod model;
 pub mod recipe;
 pub mod run;
+pub mod serve;
 pub mod tokenizer;
 
 pub use error::{Error, Result};

@@ -148,6 +148,13 @@ pub enum Command {
         #[arg(long, value_name = "FILE")]
         out: Option<PathBuf>,
     },
+    /// Serve verdicts over a persistent stdio pipe (one request line, one
+    /// verdict line, repeated until EOF)
+    Serve {
+        /// Token cap per side
+        #[arg(long, default_value_t = 512)]
+        max_len: usize,
+    },
     /// Report the selected device and the loaded checkpoint
     DeviceInfo,
 }

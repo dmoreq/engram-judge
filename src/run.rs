@@ -53,6 +53,11 @@ pub fn run(cli: Cli) -> Result<()> {
         Command::Embed { .. } => {
             return embed_command(&model_dir, preference, dtype, &cli.command);
         }
+        Command::Serve { max_len } => {
+            let threshold = recipe.threshold.unwrap_or(0.5);
+            let mut encoder = BiEncoder::load(&model_dir, preference, dtype, threshold, *max_len)?;
+            return crate::serve::run(&mut encoder);
+        }
         Command::Bench { threshold, .. } => {
             // The head path classifies with this threshold without loading it through
             // the validated judge/encoder constructors, so check it here.
@@ -206,7 +211,8 @@ fn judge_inputs(command: &Command) -> Result<(Question, String, String, bool)> {
         Command::DeviceInfo
         | Command::Bench { .. }
         | Command::Similarity { .. }
-        | Command::Embed { .. } => {
+        | Command::Embed { .. }
+        | Command::Serve { .. } => {
             unreachable!("not a judge command")
         }
     }

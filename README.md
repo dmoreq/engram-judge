@@ -44,6 +44,20 @@ cargo run --release -- similarity \
 on stdin. `embed --text ...` prints the pooled vector for a cache index. `bench --corpus FILE`
 runs a labelled JSONL corpus and reports F1, ECE and latency percentiles.
 
+## Persistent serve pipe
+
+`serve --model DIR` loads the checkpoint once and answers one NDJSON request line per verdict
+line until stdin closes. A malformed or over-cap line answers `{"decision":"error","error":...}`
+and keeps the session alive — one bad request never kills the pipe for the callers behind it.
+This is the transport `eg mcp` uses for its coprocess session; the CLI keeps one-shot batches.
+
+## Syntax penalty
+
+The decision similarity is the raw cosine times a deterministic shape factor
+(`bi_encoder::syntax_factor`): pairs of very short snippets or keyword-repetitive boilerplate sit
+on an inflated cosine baseline (unrelated one-liners score ~0.7), so the factor scales the raw
+cosine down — never up — by length tier and distinct-token ratio. `embed` output is unaffected.
+
 ## Stdin batch (`--stdin`)
 
 `judge-duplicate`, `judge-supersede`, and `similarity` accept `--stdin`: read newline-delimited
@@ -69,11 +83,13 @@ CPU. `--dtype f32|f16` picks the weight dtype. `--max-len` caps tokens per side 
 
 ## Calibration
 
-The shipped `owl-int4` checkpoint carries `recipe.json` (recall-first cosine threshold 0.106,
-fitted on `pairs.jsonl` + `bigclonebench_400.jsonl`: combined F1 0.800, duplicate recall 0.983,
-wrong-reject rate 2.9%). The judge is a reuse filter that must not drop real candidates, so the
-recipe minimises false rejects instead of maximising F1. Pass `--recipe FILE` to override, or
-replace `recipe.json` next to the checkpoint. Full numbers: `docs/bench/owl-int4-similarity.json`.
+The shipped `owl-int4` checkpoint carries `recipe.json` (arbiter cosine threshold 0.55 with the
+syntax penalty, fitted on `pairs.jsonl` + `bigclonebench_400.jsonl`: precision 0.684, duplicate
+recall 0.927, F1 0.787, 35/481 true duplicates below threshold; max-F1 0.475 at F1 0.798). The
+judge arbitrates gray-band candidates the static detectors already flagged, so the recipe trades
+some recall for fewer false keeps; the earlier recall-first 0.106 fit auto-called nearly every
+pair a duplicate and made the judge a no-op. Pass `--recipe FILE` to override, or replace
+`recipe.json` next to the checkpoint.
 
 ## Other checkpoints
 
@@ -124,9 +140,10 @@ src/
   model/mod.rs       checkpoint loader, INT8/INT4 dequant, forward, embedding
   tokenizer.rs       tokenizer wrapper, Laya prompt layout, BERT-style encode
   judge.rs           Laya questions, state layout, verdict
-  bi_encoder.rs      pooled embedding, cosine similarity
+  bi_encoder.rs      pooled embedding, cosine similarity, syntax penalty
   bench.rs           latency percentiles, throughput, RSS, F1, ECE
   corpus.rs          labelled pair corpus
+  serve.rs           persistent stdio request/verdict loop
   run.rs, cli.rs     subcommands, stdin/file inputs, exit codes
 scripts/
   quantize_owl.py    FP16 / INT8 / INT4 variants

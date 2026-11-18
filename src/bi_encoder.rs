@@ -82,7 +82,11 @@ impl BiEncoder {
         let started = Instant::now();
         let left = self.embed(first)?;
         let right = self.embed(second)?;
-        let similarity = cosine(&left, &right);
+        let raw = cosine(&left, &right);
+        // The decision uses the syntax-adjusted similarity: short snippets and
+        // boilerplate-heavy code sit on an inflated cosine baseline, so the
+        // raw cosine alone cannot separate them from real clones.
+        let similarity = raw * syntax_factor(first, second);
         let latency_ms = started.elapsed().as_secs_f64() * 1000.0;
         Ok(SimilarityVerdict {
             decision: if similarity >= self.threshold {
@@ -100,6 +104,70 @@ impl BiEncoder {
     }
 }
 
+/// One lowercase alphanumeric word token; the cheap stand-in for tokenizer
+/// ids the penalty needs (the real tokenizer must not run on the raw text
+/// twice).
+fn word_tokens(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut current = String::new();
+    for c in text.chars() {
+        if c.is_ascii_alphanumeric() || c == '_' {
+            current.push(c.to_ascii_lowercase());
+        } else if !current.is_empty() {
+            out.push(std::mem::take(&mut current));
+        }
+    }
+    if !current.is_empty() {
+        out.push(current);
+    }
+    out
+}
+
+/// Deterministic post-cosine syntax penalty. Unrelated short snippets share
+/// the language's boilerplate frame (`fn`, braces, `let`, loop keywords), which
+/// puts their cosine baseline near 0.7 — above any usable clone threshold. Two
+/// measurable shape signals separate that frame from real clones:
+///
+/// - length: a true clone carries the same logic in both snippets; boilerplate
+///   one-liners have almost nothing else, so very short pairs are penalised;
+/// - repetition: loop/accumulator boilerplate repeats the same few keywords,
+///   lowering the distinct-token ratio of the pair.
+///
+/// The factors are multiplicative and never inflate the similarity: every
+/// factor is <= 1.0, so a high raw cosine can only move down, never up.
+pub fn syntax_factor(first: &str, second: &str) -> f32 {
+    let left = word_tokens(first);
+    let right = word_tokens(second);
+    let shorter = left.len().min(right.len());
+    let mut factor = if shorter < 8 {
+        0.72
+    } else if shorter < 16 {
+        0.88
+    } else if shorter < 32 {
+        0.96
+    } else {
+        1.0
+    };
+    let diversity = |tokens: &[String]| -> f32 {
+        if tokens.is_empty() {
+            return 1.0;
+        }
+        let mut seen = tokens.to_vec();
+        seen.sort();
+        seen.dedup();
+        seen.len() as f32 / tokens.len() as f32
+    };
+    let repetition = diversity(&left).min(diversity(&right));
+    factor *= if repetition < 0.55 {
+        0.85
+    } else if repetition < 0.75 {
+        0.94
+    } else {
+        1.0
+    };
+    factor
+}
+
 /// Cosine similarity for already L2-normalised vectors is a dot product; clamp to [-1, 1].
 pub fn cosine(left: &[f32], right: &[f32]) -> f32 {
     if left.len() != right.len() {
@@ -111,7 +179,7 @@ pub fn cosine(left: &[f32], right: &[f32]) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use super::cosine;
+    use super::{cosine, syntax_factor, word_tokens};
 
     #[test]
     fn cosine_of_identical_vectors_is_one() {
@@ -127,5 +195,68 @@ mod tests {
     #[test]
     fn length_mismatch_is_zero_not_a_panic() {
         assert_eq!(cosine(&[1.0], &[1.0, 2.0]), 0.0);
+    }
+
+    #[test]
+    fn word_tokens_are_lowercase_alphanumeric_runs() {
+        let tokens = word_tokens("fn foo_Bar() { 1 + 1 }");
+        assert_eq!(tokens, vec!["fn", "foo_bar", "1", "1"]);
+    }
+
+    #[test]
+    fn one_liner_pairs_are_penalised_hard() {
+        // The plan's acceptance pair: two tiny unrelated snippets must land
+        // far below the calibrated threshold even on a 0.69 raw cosine.
+        let factor = syntax_factor("fn foo() { 1 + 1 }", "fn bar() { println!(\"hello\"); }");
+        assert!((factor - 0.72).abs() < 1e-6, "{factor}");
+        assert!(
+            (0.69 * factor) < 0.55,
+            "adjusted {} must stay distinct",
+            0.69 * factor
+        );
+    }
+
+    #[test]
+    fn full_function_pairs_keep_their_similarity() {
+        let a = "fn total(xs: &[u32]) -> u32 {\n    let mut acc = 0;\n    for x in xs { acc += *x; }\n    acc\n}";
+        let b = "fn sum_all(values: &[u32]) -> u32 {\n    let mut total = 0;\n    for value in values { total += *value; }\n    total\n}";
+        let factor = syntax_factor(a, b);
+        assert!(
+            factor > 0.85,
+            "real clones must keep most of their signal: {factor}"
+        );
+    }
+
+    #[test]
+    fn repetitive_boilerplate_is_penalised() {
+        // Heavy keyword repetition (diversity < 0.55) stacks the repetition
+        // tier on the length tier.
+        let a = "for x in xs {\n    for x in xs {\n        for x in xs {\n        }\n    }\n}";
+        let b = "for i in is {\n    for i in is {\n        for i in is {\n        }\n    }\n}";
+        let factor = syntax_factor(a, b);
+        assert!(
+            factor < 0.80,
+            "repetitive boilerplate must be penalised: {factor}"
+        );
+    }
+
+    #[test]
+    fn moderate_repetition_is_penalised_lightly() {
+        let a = "for x in xs {\n    let mut acc = 0;\n    acc += x;\n}";
+        let b = "for i in is {\n    let mut sum = 0;\n    sum += i;\n}";
+        let factor = syntax_factor(a, b);
+        assert!(
+            (0.80..=0.95).contains(&factor),
+            "moderate repetition: {factor}"
+        );
+    }
+
+    #[test]
+    fn penalty_never_inflates_similarity() {
+        let factor = syntax_factor(
+            "fn a() { long enough body here }",
+            "fn b() { long enough body here }",
+        );
+        assert!(factor <= 1.0);
     }
 }
