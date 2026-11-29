@@ -26,11 +26,23 @@ struct RawPair {
     text_b: Option<String>,
 }
 
+#[derive(Deserialize)]
+struct RawText {
+    text: Option<String>,
+}
+
 /// Read stdin and parse every non-empty line as one pair for `kind`
 /// (`code`, `note`, or `text`). Line numbers in errors are 1-based.
 pub fn read_stdin_pairs(kind: &str) -> Result<Vec<PairInput>> {
     let buffer = read_stdin_capped()?;
     parse_pairs(&buffer, kind)
+}
+
+/// Read stdin and parse every non-empty line as `{"text": "..."}`.
+/// Line numbers in errors are 1-based.
+pub fn read_stdin_texts() -> Result<Vec<String>> {
+    let buffer = read_stdin_capped()?;
+    parse_texts(&buffer)
 }
 
 fn read_stdin_capped() -> Result<String> {
@@ -82,6 +94,30 @@ fn parse_pairs(buffer: &str, kind: &str) -> Result<Vec<PairInput>> {
     Ok(pairs)
 }
 
+fn parse_texts(buffer: &str) -> Result<Vec<String>> {
+    let mut texts = Vec::new();
+    for (offset, line) in buffer.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let number = offset + 1;
+        let raw: RawText =
+            serde_json::from_str(line).map_err(|e| Error::Input(format!("line {number}: {e}")))?;
+        let Some(text) = raw.text else {
+            return Err(Error::Input(format!("line {number}: missing field 'text'")));
+        };
+        if text.trim().is_empty() {
+            return Err(Error::Input(format!("line {number}: the text is empty")));
+        }
+        texts.push(text);
+    }
+    if texts.is_empty() {
+        return Err(Error::Input("no texts on stdin".to_string()));
+    }
+    Ok(texts)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -123,5 +159,28 @@ mod tests {
     fn empty_input_is_an_error() {
         let err = parse_pairs("\n \n", "code").unwrap_err();
         assert!(err.to_string().contains("no pairs on stdin"), "{err}");
+    }
+
+    #[test]
+    fn texts_parse_in_order() {
+        let buffer = "{\"text\":\"first\"}\n\n{\"text\":\"second\"}\n";
+        let texts = parse_texts(buffer).unwrap();
+        assert_eq!(texts, vec!["first", "second"]);
+    }
+
+    #[test]
+    fn texts_reject_missing_field_and_blank_text() {
+        let err = parse_texts("{\"text_a\":\"a\"}\n").unwrap_err();
+        assert!(
+            err.to_string().contains("line 1: missing field 'text'"),
+            "{err}"
+        );
+        let err = parse_texts("{\"text\":\"  \"}\n").unwrap_err();
+        assert!(
+            err.to_string().contains("line 1: the text is empty"),
+            "{err}"
+        );
+        let err = parse_texts("\n \n").unwrap_err();
+        assert!(err.to_string().contains("no texts on stdin"), "{err}");
     }
 }

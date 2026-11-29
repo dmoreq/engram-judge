@@ -17,6 +17,17 @@ use crate::tokenizer::PromptTokenizer;
 pub const DEFAULT_BI_MAX_LEN: usize = 512;
 
 #[derive(Debug, Serialize)]
+pub struct EmbedVerdict {
+    pub dim: usize,
+    pub device: &'static str,
+    pub checkpoint: String,
+    pub embedding: Vec<f32>,
+    /// Position in a `--stdin` NDJSON batch; absent for a single text or `serve`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub index: Option<usize>,
+}
+
+#[derive(Debug, Serialize)]
 pub struct SimilarityVerdict {
     pub decision: &'static str,
     pub similarity: f32,
@@ -76,6 +87,17 @@ impl BiEncoder {
     pub fn embed(&mut self, text: &str) -> Result<Vec<f32>> {
         let ids = self.tokenizer.encode_with_specials(text, self.max_len)?;
         self.model.embed(&ids)
+    }
+
+    pub fn embed_verdict(&mut self, text: &str, index: Option<usize>) -> Result<EmbedVerdict> {
+        let embedding = self.embed(text)?;
+        Ok(EmbedVerdict {
+            dim: embedding.len(),
+            device: self.device_name(),
+            checkpoint: self.checkpoint().to_string(),
+            embedding,
+            index,
+        })
     }
 
     pub fn similarity(&mut self, first: &str, second: &str) -> Result<SimilarityVerdict> {

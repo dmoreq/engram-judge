@@ -277,26 +277,29 @@ fn embed_command(
     let Command::Embed {
         text,
         text_file,
+        stdin,
         max_len,
     } = command
     else {
         unreachable!("embed_command called with another subcommand")
     };
+    if *stdin {
+        let texts = batch::read_stdin_texts()?;
+        let mut encoder = BiEncoder::load(dir, preference, dtype, 0.5, *max_len)?;
+        let multi = texts.len() > 1;
+        for (index, value) in texts.iter().enumerate() {
+            let verdict = encoder.embed_verdict(value, multi.then_some(index))?;
+            println!("{}", serde_json::to_string(&verdict)?);
+        }
+        return Ok(());
+    }
     let value = read_one(text, text_file, "text")?;
     if value.trim().is_empty() {
         return Err(Error::Input("the text is empty".to_string()));
     }
     let mut encoder = BiEncoder::load(dir, preference, dtype, 0.5, *max_len)?;
-    let embedding = encoder.embed(&value)?;
-    println!(
-        "{}",
-        json!({
-            "dim": embedding.len(),
-            "device": encoder.device_name(),
-            "checkpoint": encoder.checkpoint(),
-            "embedding": embedding,
-        })
-    );
+    let verdict = encoder.embed_verdict(&value, None)?;
+    println!("{}", serde_json::to_string(&verdict)?);
     Ok(())
 }
 

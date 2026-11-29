@@ -20,9 +20,10 @@ use crate::error::{Error, Result};
 const MAX_LINE_BYTES: usize = 256 * 1024;
 
 #[derive(Debug, serde::Deserialize)]
-pub struct ServeRequest {
-    pub text_a: String,
-    pub text_b: String,
+#[serde(untagged)]
+pub enum ServeRequest {
+    Similarity { text_a: String, text_b: String },
+    Embed { text: String },
 }
 
 /// Parse and validate one request line without touching the model: pure
@@ -39,11 +40,20 @@ pub fn parse_request(line: &str) -> Result<ServeRequest> {
     }
     let request: ServeRequest =
         serde_json::from_str(line).map_err(|e| Error::Input(format!("request line: {e}")))?;
-    if request.text_a.trim().is_empty() {
-        return Err(Error::Input("the first text is empty".into()));
-    }
-    if request.text_b.trim().is_empty() {
-        return Err(Error::Input("the second text is empty".into()));
+    match &request {
+        ServeRequest::Similarity { text_a, text_b } => {
+            if text_a.trim().is_empty() {
+                return Err(Error::Input("the first text is empty".into()));
+            }
+            if text_b.trim().is_empty() {
+                return Err(Error::Input("the second text is empty".into()));
+            }
+        }
+        ServeRequest::Embed { text } => {
+            if text.trim().is_empty() {
+                return Err(Error::Input("the text is empty".into()));
+            }
+        }
     }
     Ok(request)
 }
@@ -65,8 +75,11 @@ pub fn run(encoder: &mut BiEncoder) -> Result<()> {
         }
         let line = String::from_utf8_lossy(&raw);
         let verdict = match parse_request(line.trim()) {
-            Ok(request) => {
-                serde_json::to_value(encoder.similarity(&request.text_a, &request.text_b)?)?
+            Ok(ServeRequest::Similarity { text_a, text_b }) => {
+                serde_json::to_value(encoder.similarity(&text_a, &text_b)?)?
+            }
+            Ok(ServeRequest::Embed { text }) => {
+                serde_json::to_value(encoder.embed_verdict(&text, None)?)?
             }
             Err(err) => json!({
                 "decision": "error",
@@ -126,9 +139,9 @@ mod tests {
     }
 
     #[test]
-    fn missing_field_names_the_field() {
+    fn incomplete_request_is_rejected() {
         let err = parse_request("{\"text_a\":\"a\"}").unwrap_err();
-        assert!(err.to_string().contains("text_b"), "{err}");
+        assert!(err.to_string().contains("request line"), "{err}");
     }
 
     #[test]
@@ -137,12 +150,28 @@ mod tests {
         assert!(err.to_string().contains("first text is empty"), "{err}");
         let err = parse_request("{\"text_a\":\"a\",\"text_b\":\"\"}").unwrap_err();
         assert!(err.to_string().contains("second text is empty"), "{err}");
+        let err = parse_request("{\"text\":\"  \"}").unwrap_err();
+        assert!(err.to_string().contains("the text is empty"), "{err}");
     }
 
     #[test]
     fn valid_request_parses_both_sides() {
         let request = parse_request("{\"text_a\":\"a1\",\"text_b\":\"b1\"}").unwrap();
-        assert_eq!(request.text_a, "a1");
-        assert_eq!(request.text_b, "b1");
+        match request {
+            ServeRequest::Similarity { text_a, text_b } => {
+                assert_eq!(text_a, "a1");
+                assert_eq!(text_b, "b1");
+            }
+            ServeRequest::Embed { .. } => panic!("expected Similarity"),
+        }
+    }
+
+    #[test]
+    fn valid_embed_request_parses() {
+        let request = parse_request("{\"text\":\"hello\"}").unwrap();
+        match request {
+            ServeRequest::Embed { text } => assert_eq!(text, "hello"),
+            ServeRequest::Similarity { .. } => panic!("expected Embed"),
+        }
     }
 }

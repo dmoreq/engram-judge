@@ -126,6 +126,9 @@ pub enum Command {
         /// Read the text from a file
         #[arg(long, value_name = "FILE")]
         text_file: Option<PathBuf>,
+        /// Read NDJSON texts from stdin (one `{"text": "..."}` object per line)
+        #[arg(long, conflicts_with_all = ["text", "text_file"])]
+        stdin: bool,
         /// Token cap
         #[arg(long, default_value_t = 512)]
         max_len: usize,
