@@ -47,7 +47,8 @@ runs a labelled JSONL corpus and reports F1, ECE and latency percentiles.
 ## Persistent serve pipe
 
 `serve --model DIR` loads the checkpoint once and answers one NDJSON request line per verdict
-line until stdin closes. A malformed or over-cap line answers `{"decision":"error","error":...}`
+line until stdin closes (`{"text_a": ..., "text_b": ...}` for similarity, or `{"text": ...}` for
+embeddings). A malformed or over-cap line answers `{"decision":"error","error":...}`
 and keeps the session alive — one bad request never kills the pipe for the callers behind it.
 This is the transport `eg mcp` uses for its coprocess session; the CLI keeps one-shot batches.
 
@@ -60,9 +61,9 @@ cosine down — never up — by length tier and distinct-token ratio. `embed` ou
 
 ## Stdin batch (`--stdin`)
 
-`judge-duplicate`, `judge-supersede`, and `similarity` accept `--stdin`: read newline-delimited
-JSON, one pair per line, and print one verdict line per pair in the same order. Shapes:
-`{"code_a","code_b"}`, `{"old_note","new_note"}`, `{"text_a","text_b"}`. With more than one
+`judge-duplicate`, `judge-supersede`, `similarity`, and `embed` accept `--stdin`: read newline-delimited
+JSON, one item per line, and print one verdict/embedding line in the same order. Shapes:
+`{"code_a","code_b"}`, `{"old_note","new_note"}`, `{"text_a","text_b"}`, `{"text"}`. With more than one
 pair, every verdict line carries `"index"`. The stdin payload is capped at 1 MiB. One invocation
 loads the checkpoint once, so a batch of N pairs pays the cold start cost one time.
 
