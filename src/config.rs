@@ -27,14 +27,10 @@ pub struct EncoderConfig {
     pub local_rope_theta: Option<f64>,
     #[serde(default)]
     pub rope_parameters: Option<RopeParameters>,
-    #[serde(default = "default_true")]
-    pub norm_bias: bool,
     #[serde(default)]
     pub cls_token_id: Option<u32>,
     #[serde(default)]
     pub sep_token_id: Option<u32>,
-    #[serde(default)]
-    pub mask_token_id: Option<u32>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -56,10 +52,6 @@ fn default_local_attention() -> usize {
 
 fn default_layernorm_eps() -> f64 {
     1e-5
-}
-
-fn default_true() -> bool {
-    true
 }
 
 impl EncoderConfig {

@@ -19,14 +19,14 @@ pub enum Pooling {
     Mean,
 }
 
-pub struct LayaModel {
+pub struct EncoderModel {
     encoder: Encoder,
     config: ModelConfig,
     device: Device,
     device_name: &'static str,
 }
 
-impl LayaModel {
+impl EncoderModel {
     pub fn load(
         dir: &Path,
         device: Device,
@@ -69,10 +69,6 @@ impl LayaModel {
         &self.config.meta.checkpoint
     }
 
-    pub fn hidden_size(&self) -> usize {
-        self.config.encoder.hidden_size
-    }
-
     pub fn pooling(&self) -> Pooling {
         match self.config.meta.pooling.as_deref() {
             Some("mean") => Pooling::Mean,
@@ -98,7 +94,7 @@ impl LayaModel {
     }
 }
 
-/// Rebuild dense tensors from the `q8`/`q4` + `scale` pairs written by `scripts/quantize_owl.py`.
+/// Rebuild dense tensors from the `q4` + `scale` pairs written by `scripts/quantize_owl.py`.
 ///
 /// Quantisation only shrinks the file: weights are restored to floating point at load, so the
 /// resident floor stays at the F16 size. Norms and other 1-D tensors are stored unquantised and
@@ -116,13 +112,6 @@ fn expand_quantized(raw: HashMap<String, Tensor>) -> Result<HashMap<String, Tens
         if name.ends_with(".scale") {
             continue;
         }
-        if let Some(base) = name.strip_suffix(".q8") {
-            let scale = scales
-                .get(&format!("{base}.scale"))
-                .ok_or_else(|| Error::Model(format!("{base}: q8 without scale")))?;
-            out.insert(base.to_string(), unpack_int8(&tensor, scale)?);
-            continue;
-        }
         if let Some(base) = name.strip_suffix(".q4") {
             let scale = scales
                 .get(&format!("{base}.scale"))
@@ -133,25 +122,6 @@ fn expand_quantized(raw: HashMap<String, Tensor>) -> Result<HashMap<String, Tens
         out.insert(name, tensor);
     }
     Ok(out)
-}
-
-/// One signed byte per weight (stored as U8 by the exporter), one scale per output row.
-fn unpack_int8(quantized: &Tensor, scale: &Tensor) -> Result<Tensor> {
-    let (rows, cols) = quantized.dims2()?;
-    let bytes = quantized
-        .to_device(&candle_core::Device::Cpu)?
-        .to_vec2::<u8>()?;
-    let scales = scale
-        .to_device(&candle_core::Device::Cpu)?
-        .to_vec1::<f32>()?;
-    let mut values = vec![0f32; rows * cols];
-    for row in 0..rows {
-        let row_scale = scales[row];
-        for col in 0..cols {
-            values[row * cols + col] = (bytes[row][col] as i8) as f32 * row_scale;
-        }
-    }
-    Ok(Tensor::from_vec(values, (rows, cols), quantized.device())?)
 }
 
 /// Two signed nibbles per byte, low nibble first, one scale per 64-column group.

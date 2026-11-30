@@ -11,7 +11,7 @@ use serde::Serialize;
 
 use crate::device::{DeviceChoice, DevicePreference};
 use crate::error::{Error, Result};
-use crate::model::LayaModel;
+use crate::model::EncoderModel;
 use crate::tokenizer::PromptTokenizer;
 
 pub const DEFAULT_BI_MAX_LEN: usize = 512;
@@ -40,7 +40,7 @@ pub struct SimilarityVerdict {
 }
 
 pub struct BiEncoder {
-    model: LayaModel,
+    model: EncoderModel,
     tokenizer: PromptTokenizer,
     threshold: f32,
     max_len: usize,
@@ -60,7 +60,7 @@ impl BiEncoder {
             )));
         }
         let choice = DeviceChoice::select(preference)?;
-        let model = LayaModel::load(model_dir, choice.device, choice.name, dtype)?;
+        let model = EncoderModel::load(model_dir, choice.device, choice.name, dtype)?;
         let tokenizer = PromptTokenizer::load(model_dir, &model.config().encoder)?;
         Ok(Self {
             model,

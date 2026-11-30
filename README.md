@@ -18,8 +18,6 @@ no daemon, and no Python at runtime. One JSON line per call.
 | p50 | 40 ms short pair / 133 ms at BigCloneBench length |
 | Peak RSS | ~1.6 GB (Metal unified with `--dtype f16`, load-time dequant) |
 
-The reports under `docs/reports/` record how it was selected.
-
 ## Quick start
 
 ```sh
@@ -41,7 +39,6 @@ Subcommands:
 - `similarity`: compares `--text-a`/`--text-b`, their `-file` forms, or `{"text_a": ..., "text_b": ...}` on stdin.
 - `embed`: prints the pooled, L2-normalised embedding for `--text`, `--text-file`, or `--stdin`.
 - `serve`: persistent NDJSON pipe for `similarity` and `embed` requests.
-- `bench`: runs a labelled JSONL `--corpus FILE` and reports F1, latency percentiles, and RSS.
 - `device-info`: prints the selected device (`metal` or `cpu`), model directory, and loaded recipe fields without loading weights.
 
 ## Persistent serve pipe
@@ -80,12 +77,11 @@ batch of N items pays the cold start cost one time.
 | exit `2` | invalid CLI usage (clap) |
 | exit `6` | model, tokenizer, I/O or device failure |
 | network | none |
-| writes | none, except `bench --out FILE` |
+| writes | none |
 
 - `--device auto|cpu|metal` selects the backend; a Metal failure warns on stderr and falls back to CPU.
-- `--dtype f32|f16` picks the weight dtype (default `f32`; pass `--dtype f16` for the F16 resident memory floor).
+- `--dtype f16|f32` picks the weight dtype (default `f16` for the F16 resident memory floor; pass `--dtype f32` for reference numerics).
 - `--max-len` caps tokens per side (default `512`).
-- `--device-info` prints selected device, checkpoint name, and threshold to stderr before output.
 
 ## Calibration
 
@@ -124,12 +120,10 @@ bash tests/scripts/hygiene_check.sh
 src/
   model/encoder.rs   ModernBERT forward: embeddings, RoPE, GeGLU, global + sliding attention
   model/norm.rs      fused layer norm for bias-free checkpoints
-  model/mod.rs       checkpoint loader, INT8/INT4 dequant, forward, embedding
+  model/mod.rs       checkpoint loader, INT4 dequant, forward, embedding
   tokenizer.rs       BPE tokenizer wrapper, BERT-style encode
   bi_encoder.rs      pooled embedding, cosine similarity, syntax penalty
   batch.rs           bounded reader and --stdin NDJSON parser
-  bench.rs           latency percentiles, throughput, RSS, F1
-  corpus.rs          labelled pair corpus loader
   recipe.rs          optional calibration recipe loader
   serve.rs           persistent stdio request/verdict loop
   run.rs, cli.rs     subcommands, stdin/file inputs, exit codes
@@ -141,7 +135,6 @@ scripts/
   publish_model.sh   upload the shipping checkpoint to the Hub
 tests/
   cli.rs             exit codes and command surface
-  corpus/            near-miss pairs and tracked BigCloneBench slice
   scripts/           allowlist, write-path, and hygiene checks
 ```
 
@@ -152,4 +145,4 @@ tests/
 - The first Metal call compiles kernels: a cold `similarity` takes ~9 s, warm calls ~40 ms.
 - Batch size is one; the encoder skips padding masks.
 - INT4 shrinks the file, not the arithmetic: weights are dequantised at load to the selected
-  `--dtype` (`f32` by default; pass `--dtype f16` to hold the F16 resident floor).
+  `--dtype` (`f16` by default; pass `--dtype f32` for reference numerics).

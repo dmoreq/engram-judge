@@ -3,6 +3,18 @@
 All notable changes to `engram-judge` are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.1.1] - 2026-11-30
+
+### Changed
+- Default `--dtype` to `f16` (halving resident memory) and convert `--device` and `--dtype` to `clap::ValueEnum`.
+- Cache RoPE `cos`/`sin` tables once per forward pass instead of recomputing per layer, and decompose `Encoder::load`.
+- Rename `LayaModel` to `EncoderModel`, extract `LoadConfig::load_encoder`, and unify NDJSON pair/text DTOs and blank-text validation across `batch`, `run`, and `serve`.
+- Enforce zero runtime filesystem writes in `tests/scripts/write_path_check.sh` and clean up `tests/scripts/hygiene_check.sh`.
+
+### Removed
+- `bench` subcommand, global `--device-info` flag, `src/bench.rs`, `src/corpus.rs`, `src/cli_out.rs`, `tests/corpus/`, and `docs/bench/` / `docs/reports/`.
+- Unused INT8 (`q8`) dequantisation path and legacy Laya config/recipe fields (`temperature`, `max_f1_threshold`, `gray_zone`, `note`, `norm_bias`, `mask_token_id`).
+
 ## [1.1.0] - 2026-11-30
 
 ### Added

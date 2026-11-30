@@ -26,6 +26,9 @@ pub struct Encoder {
     final_norm: FusedNorm,
     local_mask: Option<Arc<Tensor>>,
     local_radius: usize,
+    head_dim: usize,
+    local_theta: f64,
+    global_theta: f64,
     dtype: DType,
 }
 
@@ -42,7 +45,6 @@ struct Attention {
     proj: Linear,
     n_heads: usize,
     head_dim: usize,
-    theta: f64,
 }
 
 struct Mlp {
@@ -57,67 +59,22 @@ impl Encoder {
             cfg.hidden_size,
             vb.pp(qualify(prefix, "embeddings.tok_embeddings")),
         )?;
-        let hidden = cfg.hidden_size;
-        let eps = cfg.layer_norm_eps;
-        let embed_norm =
-            FusedNorm::load(vb.clone(), &qualify(prefix, "embeddings.norm"), hidden, eps)?;
+        let embed_norm = FusedNorm::load(
+            vb.clone(),
+            &qualify(prefix, "embeddings.norm"),
+            cfg.hidden_size,
+            cfg.layer_norm_eps,
+        )?;
         let mut layers = Vec::with_capacity(cfg.num_hidden_layers);
         for index in 0..cfg.num_hidden_layers {
-            let local = !cfg.is_global_layer(index);
-            let theta = if local {
-                cfg.local_theta()
-            } else {
-                cfg.global_theta()
-            };
-            let layer_vb = vb.pp(qualify(prefix, &format!("layers.{index}")));
-            layers.push(EncoderLayer {
-                attn: Attention {
-                    qkv: candle_nn::linear_no_bias(
-                        cfg.hidden_size,
-                        cfg.hidden_size * 3,
-                        layer_vb.pp("attn").pp("Wqkv"),
-                    )?,
-                    proj: candle_nn::linear_no_bias(
-                        cfg.hidden_size,
-                        cfg.hidden_size,
-                        layer_vb.pp("attn").pp("Wo"),
-                    )?,
-                    n_heads: cfg.num_attention_heads,
-                    head_dim: cfg.head_dim(),
-                    theta,
-                },
-                mlp: Mlp {
-                    wi: candle_nn::linear_no_bias(
-                        cfg.hidden_size,
-                        cfg.intermediate_size * 2,
-                        layer_vb.pp("mlp").pp("Wi"),
-                    )?,
-                    wo: candle_nn::linear_no_bias(
-                        cfg.intermediate_size,
-                        cfg.hidden_size,
-                        layer_vb.pp("mlp").pp("Wo"),
-                    )?,
-                },
-                // ModernBERT keeps one post-norm layer: layer 0 ships no `attn_norm` tensor.
-                // Load it if present and fall back to the post-norm ordering otherwise.
-                attn_norm: FusedNorm::load(
-                    vb.clone(),
-                    &qualify(prefix, &format!("layers.{index}.attn_norm")),
-                    hidden,
-                    eps,
-                )
-                .ok(),
-                mlp_norm: FusedNorm::load(
-                    vb.clone(),
-                    &qualify(prefix, &format!("layers.{index}.mlp_norm")),
-                    hidden,
-                    eps,
-                )?,
-                local,
-            });
+            layers.push(EncoderLayer::load(&vb, cfg, prefix, index)?);
         }
-        let final_norm = FusedNorm::load(vb.clone(), &qualify(prefix, "final_norm"), hidden, eps)?;
-        let dtype = vb.dtype();
+        let final_norm = FusedNorm::load(
+            vb.clone(),
+            &qualify(prefix, "final_norm"),
+            cfg.hidden_size,
+            cfg.layer_norm_eps,
+        )?;
         Ok(Self {
             embeddings,
             embed_norm,
@@ -125,49 +82,117 @@ impl Encoder {
             final_norm,
             local_mask: None,
             local_radius: cfg.local_radius(),
-            dtype,
+            head_dim: cfg.head_dim(),
+            local_theta: cfg.local_theta(),
+            global_theta: cfg.global_theta(),
+            dtype: vb.dtype(),
         })
+    }
+
+    fn resolve_local_mask(
+        &mut self,
+        seq: usize,
+        needs_local: bool,
+        device: &Device,
+    ) -> CResult<Option<Arc<Tensor>>> {
+        if !needs_local {
+            return Ok(None);
+        }
+        if let Some(mask) = &self.local_mask {
+            if mask.dim(0)? == seq {
+                return Ok(Some(Arc::clone(mask)));
+            }
+        }
+        let mask = Arc::new(band_mask(seq, self.local_radius, device, self.dtype)?);
+        self.local_mask = Some(Arc::clone(&mask));
+        Ok(Some(mask))
     }
 
     /// `ids`: `(1, seq)` u32. Returns `(1, seq, hidden)`.
     pub fn forward(&mut self, ids: &Tensor) -> CResult<Tensor> {
         let seq = ids.dim(1)?;
+        let device = ids.device();
         let needs_local = self.layers.iter().any(|l| l.local);
-        let local_mask = if needs_local {
-            match &self.local_mask {
-                Some(mask) if mask.dim(0)? == seq => Some(Arc::clone(mask)),
-                _ => {
-                    let mask =
-                        Arc::new(band_mask(seq, self.local_radius, ids.device(), self.dtype)?);
-                    self.local_mask = Some(Arc::clone(&mask));
-                    Some(mask)
-                }
-            }
+        let needs_global = self.layers.iter().any(|l| !l.local);
+        let local_mask = self.resolve_local_mask(seq, needs_local, device)?;
+        let local_rope = if needs_local {
+            Some(rope_tables(
+                seq,
+                self.head_dim,
+                self.local_theta,
+                device,
+                self.dtype,
+            )?)
+        } else {
+            None
+        };
+        let global_rope = if needs_global {
+            Some(rope_tables(
+                seq,
+                self.head_dim,
+                self.global_theta,
+                device,
+                self.dtype,
+            )?)
         } else {
             None
         };
         let mut hidden = self.embeddings.forward(ids)?;
         hidden = self.embed_norm.forward(&hidden)?;
         for layer in &self.layers {
-            let mask = if layer.local {
-                local_mask.as_deref()
+            let (mask, rope) = if layer.local {
+                (
+                    local_mask.as_deref(),
+                    local_rope.as_ref().expect("local_rope"),
+                )
             } else {
-                None
+                (None, global_rope.as_ref().expect("global_rope"))
             };
-            hidden = layer.forward(&hidden, mask)?;
+            hidden = layer.forward(&hidden, mask, (&rope.0, &rope.1))?;
         }
         self.final_norm.forward(&hidden)
     }
 }
 
 impl EncoderLayer {
-    fn forward(&self, xs: &Tensor, local_mask: Option<&Tensor>) -> CResult<Tensor> {
+    fn load(vb: &VarBuilder, cfg: &EncoderConfig, prefix: &str, index: usize) -> CResult<Self> {
+        let layer_vb = vb.pp(qualify(prefix, &format!("layers.{index}")));
+        let hidden = cfg.hidden_size;
+        let eps = cfg.layer_norm_eps;
+        Ok(Self {
+            attn: Attention::load(&layer_vb.pp("attn"), cfg)?,
+            mlp: Mlp::load(&layer_vb.pp("mlp"), cfg)?,
+            // ModernBERT keeps one post-norm layer: layer 0 ships no `attn_norm` tensor.
+            // Load it if present and fall back to the post-norm ordering otherwise.
+            attn_norm: FusedNorm::load(
+                vb.clone(),
+                &qualify(prefix, &format!("layers.{index}.attn_norm")),
+                hidden,
+                eps,
+            )
+            .ok(),
+            mlp_norm: FusedNorm::load(
+                vb.clone(),
+                &qualify(prefix, &format!("layers.{index}.mlp_norm")),
+                hidden,
+                eps,
+            )?,
+            local: !cfg.is_global_layer(index),
+        })
+    }
+
+    fn forward(
+        &self,
+        xs: &Tensor,
+        local_mask: Option<&Tensor>,
+        rope: (&Tensor, &Tensor),
+    ) -> CResult<Tensor> {
         let residual = xs.clone();
         let input = match &self.attn_norm {
             Some(norm) => norm.forward(xs)?,
             None => xs.clone(),
         };
-        let attended = self.attn.forward(&input, local_mask)?;
+        let attended = self.attn.forward(&input, local_mask, rope)?;
         let xs = (attended + residual)?;
         let normalized = self.mlp_norm.forward(&xs)?;
         let mlp = self.mlp.forward(&normalized)?;
@@ -176,18 +201,29 @@ impl EncoderLayer {
 }
 
 impl Attention {
-    fn forward(&self, xs: &Tensor, local_mask: Option<&Tensor>) -> CResult<Tensor> {
+    fn load(vb: &VarBuilder, cfg: &EncoderConfig) -> CResult<Self> {
+        Ok(Self {
+            qkv: candle_nn::linear_no_bias(cfg.hidden_size, cfg.hidden_size * 3, vb.pp("Wqkv"))?,
+            proj: candle_nn::linear_no_bias(cfg.hidden_size, cfg.hidden_size, vb.pp("Wo"))?,
+            n_heads: cfg.num_attention_heads,
+            head_dim: cfg.head_dim(),
+        })
+    }
+
+    fn forward(
+        &self,
+        xs: &Tensor,
+        local_mask: Option<&Tensor>,
+        (cos, sin): (&Tensor, &Tensor),
+    ) -> CResult<Tensor> {
         let (b, seq, d) = xs.dims3()?;
         let qkv = xs
             .apply(&self.qkv)?
             .reshape((b, seq, 3, self.n_heads, self.head_dim))?
             .permute((2, 0, 3, 1, 4))?;
-        let q = qkv.get(0)?;
-        let k = qkv.get(1)?;
+        let q = apply_rope(&qkv.get(0)?, cos, sin)?;
+        let k = apply_rope(&qkv.get(1)?, cos, sin)?;
         let v = qkv.get(2)?;
-        let (cos, sin) = rope_tables(seq, self.head_dim, self.theta, xs.device(), xs.dtype())?;
-        let q = apply_rope(&q, &cos, &sin)?;
-        let k = apply_rope(&k, &cos, &sin)?;
         let scale = (self.head_dim as f64).powf(-0.5);
         // Global layers need no mask in the single-sequence path, so they take candle's fused
         // SDPA kernel on Metal. It has no CPU implementation, and the sliding-window layers
@@ -210,6 +246,13 @@ impl Attention {
 }
 
 impl Mlp {
+    fn load(vb: &VarBuilder, cfg: &EncoderConfig) -> CResult<Self> {
+        Ok(Self {
+            wi: candle_nn::linear_no_bias(cfg.hidden_size, cfg.intermediate_size * 2, vb.pp("Wi"))?,
+            wo: candle_nn::linear_no_bias(cfg.intermediate_size, cfg.hidden_size, vb.pp("Wo"))?,
+        })
+    }
+
     fn forward(&self, xs: &Tensor) -> CResult<Tensor> {
         let projected = xs.apply(&self.wi)?;
         let chunks = projected.chunk(2, D::Minus1)?;

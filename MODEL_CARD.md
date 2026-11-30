@@ -81,4 +81,4 @@ attribution below.
   difference; use a token or AST diff for that band.
 - BigCloneBench is Java. Performance on Python, Rust and TypeScript is unmeasured.
 - INT4 reduces the file, not the arithmetic: weights are dequantised at load to the selected
-  `--dtype` (`f32` by default; pass `--dtype f16` for the F16 floor).
+  `--dtype` (`f16` by default; pass `--dtype f32` for reference numerics).
