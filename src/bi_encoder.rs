@@ -37,8 +37,6 @@ pub struct SimilarityVerdict {
     /// Position in a `--stdin` NDJSON batch; absent for a single pair.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub index: Option<usize>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub embedding: Option<Vec<f32>>,
 }
 
 pub struct BiEncoder {
@@ -121,7 +119,6 @@ impl BiEncoder {
             latency_ms: (latency_ms * 10.0).round() / 10.0,
             device: self.model.device_name(),
             index: None,
-            embedding: None,
         })
     }
 }

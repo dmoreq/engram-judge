@@ -1,5 +1,7 @@
-//! NDJSON batch input for `--stdin`: one pair per line, validated before the
-//! model loads so a malformed request never pays the checkpoint cost.
+//! NDJSON batch input for `--stdin`: one pair or text per line, validated before
+//! the model loads so a malformed request never pays the checkpoint cost.
+
+use std::io::BufRead;
 
 use serde::Deserialize;
 
@@ -9,7 +11,6 @@ use crate::error::{Error, Result};
 /// batch the callers send and bounds memory for hostile input.
 pub const MAX_STDIN_BYTES: usize = 1024 * 1024;
 
-/// One generic pair: the caller maps `a`/`b` onto its own field names.
 #[derive(Debug)]
 pub struct PairInput {
     pub a: String,
@@ -18,10 +19,6 @@ pub struct PairInput {
 
 #[derive(Deserialize)]
 struct RawPair {
-    code_a: Option<String>,
-    code_b: Option<String>,
-    old_note: Option<String>,
-    new_note: Option<String>,
     text_a: Option<String>,
     text_b: Option<String>,
 }
@@ -31,11 +28,55 @@ struct RawText {
     text: Option<String>,
 }
 
-/// Read stdin and parse every non-empty line as one pair for `kind`
-/// (`code`, `note`, or `text`). Line numbers in errors are 1-based.
-pub fn read_stdin_pairs(kind: &str) -> Result<Vec<PairInput>> {
+/// Read bytes from `reader` up to `delimiter` (or EOF when `None`), storing at
+/// most `cap` bytes into `out`. Returns `(bytes_read, exceeded_cap)`.
+pub fn read_bounded(
+    reader: &mut impl BufRead,
+    delimiter: Option<u8>,
+    cap: usize,
+    out: &mut Vec<u8>,
+) -> std::io::Result<(usize, bool)> {
+    let mut read = 0usize;
+    out.clear();
+    loop {
+        let available = reader.fill_buf()?;
+        if available.is_empty() {
+            return Ok((read, read > cap));
+        }
+        let hit = delimiter.and_then(|d| available.iter().position(|&b| b == d));
+        let chunk_len = hit.unwrap_or(available.len());
+        let consume_len = hit.map_or(available.len(), |pos| pos + 1);
+        read += consume_len;
+        if out.len() + chunk_len <= cap {
+            out.extend_from_slice(&available[..chunk_len]);
+        } else if delimiter.is_none() {
+            reader.consume(consume_len);
+            return Ok((read, true));
+        }
+        reader.consume(consume_len);
+        if hit.is_some() {
+            return Ok((read, read > cap));
+        }
+    }
+}
+
+/// Read stdin up to `MAX_STDIN_BYTES` as UTF-8.
+pub fn read_stdin_capped() -> Result<String> {
+    let mut bytes = Vec::new();
+    let mut reader = std::io::stdin().lock();
+    let (_, exceeded) = read_bounded(&mut reader, None, MAX_STDIN_BYTES, &mut bytes)
+        .map_err(|e| Error::Input(format!("stdin: {e}")))?;
+    if exceeded {
+        return Err(Error::Input("stdin exceeds the 1 MiB cap".to_string()));
+    }
+    String::from_utf8(bytes).map_err(|e| Error::Input(format!("stdin: {e}")))
+}
+
+/// Read stdin and parse every non-empty line as `{"text_a": "...", "text_b": "..."}`.
+/// Line numbers in errors are 1-based.
+pub fn read_stdin_pairs() -> Result<Vec<PairInput>> {
     let buffer = read_stdin_capped()?;
-    parse_pairs(&buffer, kind)
+    parse_pairs(&buffer)
 }
 
 /// Read stdin and parse every non-empty line as `{"text": "..."}`.
@@ -45,23 +86,7 @@ pub fn read_stdin_texts() -> Result<Vec<String>> {
     parse_texts(&buffer)
 }
 
-fn read_stdin_capped() -> Result<String> {
-    use std::io::Read;
-    let mut bytes = Vec::new();
-    {
-        let handle = std::io::stdin().lock();
-        handle
-            .take((MAX_STDIN_BYTES + 1) as u64)
-            .read_to_end(&mut bytes)
-            .map_err(|e| Error::Input(format!("stdin: {e}")))?;
-    }
-    if bytes.len() > MAX_STDIN_BYTES {
-        return Err(Error::Input("stdin exceeds the 1 MiB cap".to_string()));
-    }
-    String::from_utf8(bytes).map_err(|e| Error::Input(format!("stdin: {e}")))
-}
-
-fn parse_pairs(buffer: &str, kind: &str) -> Result<Vec<PairInput>> {
+fn parse_pairs(buffer: &str) -> Result<Vec<PairInput>> {
     let mut pairs = Vec::new();
     for (offset, line) in buffer.lines().enumerate() {
         let line = line.trim();
@@ -71,19 +96,14 @@ fn parse_pairs(buffer: &str, kind: &str) -> Result<Vec<PairInput>> {
         let number = offset + 1;
         let raw: RawPair =
             serde_json::from_str(line).map_err(|e| Error::Input(format!("line {number}: {e}")))?;
-        let (a, b, a_field, b_field) = match kind {
-            "code" => (raw.code_a, raw.code_b, "code_a", "code_b"),
-            "note" => (raw.old_note, raw.new_note, "old_note", "new_note"),
-            _ => (raw.text_a, raw.text_b, "text_a", "text_b"),
-        };
-        let Some(a) = a else {
+        let Some(a) = raw.text_a else {
             return Err(Error::Input(format!(
-                "line {number}: missing field '{a_field}'"
+                "line {number}: missing field 'text_a'"
             )));
         };
-        let Some(b) = b else {
+        let Some(b) = raw.text_b else {
             return Err(Error::Input(format!(
-                "line {number}: missing field '{b_field}'"
+                "line {number}: missing field 'text_b'"
             )));
         };
         pairs.push(PairInput { a, b });
@@ -121,28 +141,21 @@ fn parse_texts(buffer: &str) -> Result<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Cursor;
 
     #[test]
     fn text_pairs_parse_in_order() {
         let buffer =
             "{\"text_a\":\"a1\",\"text_b\":\"b1\"}\n\n{\"text_a\":\"a2\",\"text_b\":\"b2\"}\n";
-        let pairs = parse_pairs(buffer, "text").unwrap();
+        let pairs = parse_pairs(buffer).unwrap();
         assert_eq!(pairs.len(), 2);
         assert_eq!(pairs[0].a, "a1");
         assert_eq!(pairs[1].b, "b2");
     }
 
     #[test]
-    fn note_pairs_parse_old_and_new() {
-        let buffer = "{\"old_note\":\"o\",\"new_note\":\"n\"}\n";
-        let pairs = parse_pairs(buffer, "note").unwrap();
-        assert_eq!(pairs[0].a, "o");
-        assert_eq!(pairs[0].b, "n");
-    }
-
-    #[test]
     fn wrong_shape_reports_the_line_and_field() {
-        let err = parse_pairs("{\"code_a\":\"a\"}\n", "text").unwrap_err();
+        let err = parse_pairs("{\"code_a\":\"a\"}\n").unwrap_err();
         assert!(
             err.to_string().contains("line 1: missing field 'text_a'"),
             "{err}"
@@ -151,13 +164,13 @@ mod tests {
 
     #[test]
     fn malformed_json_reports_the_line() {
-        let err = parse_pairs("not json\n", "code").unwrap_err();
+        let err = parse_pairs("not json\n").unwrap_err();
         assert!(err.to_string().contains("line 1"), "{err}");
     }
 
     #[test]
     fn empty_input_is_an_error() {
-        let err = parse_pairs("\n \n", "code").unwrap_err();
+        let err = parse_pairs("\n \n").unwrap_err();
         assert!(err.to_string().contains("no pairs on stdin"), "{err}");
     }
 
@@ -182,5 +195,18 @@ mod tests {
         );
         let err = parse_texts("\n \n").unwrap_err();
         assert!(err.to_string().contains("no texts on stdin"), "{err}");
+    }
+
+    #[test]
+    fn bounded_line_reader_consumes_oversized_line_and_flags_cap() {
+        let mut cursor = Cursor::new(b"abcdef\nok\n");
+        let mut out = Vec::new();
+        let (read, exceeded) = read_bounded(&mut cursor, Some(b'\n'), 4, &mut out).unwrap();
+        assert_eq!(read, 7);
+        assert!(exceeded);
+        let (read2, exceeded2) = read_bounded(&mut cursor, Some(b'\n'), 4, &mut out).unwrap();
+        assert_eq!(read2, 3);
+        assert!(!exceeded2);
+        assert_eq!(out, b"ok");
     }
 }

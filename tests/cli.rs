@@ -1,6 +1,6 @@
 //! CLI contract: exit codes and the single-line JSON shape.
 //!
-//! Only paths that do not need the 644 MB checkpoint run here, so the suite stays fast and
+//! Only paths that do not need a checkpoint run here, so the suite stays fast and
 //! green on a clean clone.
 
 use std::io::Write;
@@ -11,23 +11,27 @@ fn binary() -> &'static str {
 }
 
 #[test]
-fn help_lists_both_judges() {
+fn help_lists_bi_encoder_subcommands() {
     let output = Command::new(binary()).arg("--help").output().expect("run");
     assert!(output.status.success());
     let text = String::from_utf8_lossy(&output.stdout);
-    assert!(text.contains("judge-duplicate"), "{text}");
-    assert!(text.contains("judge-supersede"), "{text}");
+    assert!(text.contains("similarity"), "{text}");
+    assert!(text.contains("embed"), "{text}");
+    assert!(text.contains("serve"), "{text}");
+    assert!(text.contains("bench"), "{text}");
     assert!(text.contains("device-info"), "{text}");
+    assert!(!text.contains("judge-duplicate"), "{text}");
+    assert!(!text.contains("judge-supersede"), "{text}");
 }
 
 #[test]
 fn missing_model_exits_six() {
     let output = Command::new(binary())
         .args([
-            "judge-duplicate",
-            "--code-a",
+            "similarity",
+            "--text-a",
             "fn a() {}",
-            "--code-b",
+            "--text-b",
             "fn b() {}",
         ])
         .arg("--model")
@@ -42,7 +46,7 @@ fn missing_model_exits_six() {
 #[test]
 fn empty_stdin_exits_one() {
     let output = Command::new(binary())
-        .args(["judge-duplicate", "--model", "/nonexistent/eg-judge-model"])
+        .args(["similarity", "--model", "/nonexistent/eg-judge-model"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -87,7 +91,7 @@ fn similarity_stdin_batch_reaches_model_load() {
 fn malformed_stdin_batch_exits_one_before_model_load() {
     let mut child = Command::new(binary())
         .args([
-            "judge-duplicate",
+            "similarity",
             "--stdin",
             "--model",
             "/nonexistent/eg-judge-model",
@@ -109,10 +113,9 @@ fn malformed_stdin_batch_exits_one_before_model_load() {
     assert!(stderr.contains("line 1"), "{stderr}");
 }
 
-/// The similarity stdin shape is `{"text_a","text_b"}`; the supersede shape
-/// must not leak into it.
+/// The similarity stdin shape is `{"text_a","text_b"}`; legacy shapes must be rejected.
 #[test]
-fn similarity_stdin_rejects_the_supersede_shape() {
+fn similarity_stdin_rejects_non_text_shape() {
     let mut child = Command::new(binary())
         .args([
             "similarity",
@@ -141,7 +144,7 @@ fn similarity_stdin_rejects_the_supersede_shape() {
 fn empty_batch_stdin_exits_one() {
     let output = Command::new(binary())
         .args([
-            "judge-duplicate",
+            "similarity",
             "--stdin",
             "--model",
             "/nonexistent/eg-judge-model",
@@ -171,10 +174,10 @@ fn bad_device_is_usage_error() {
 fn bad_threshold_is_input_error() {
     let output = Command::new(binary())
         .args([
-            "judge-supersede",
-            "--old-note",
+            "similarity",
+            "--text-a",
             "a",
-            "--new-note",
+            "--text-b",
             "b",
             "--threshold",
             "1.5",

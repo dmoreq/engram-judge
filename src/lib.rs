@@ -1,5 +1,4 @@
-//! `eg-judge`: offline semantic judge for engram banked on a local bi-encoder or
-//! proposition-head checkpoint.
+//! `eg-judge`: offline semantic judge for engram backed by a local bi-encoder checkpoint.
 
 pub mod batch;
 pub mod bench;
@@ -10,7 +9,6 @@ pub mod config;
 pub mod corpus;
 pub mod device;
 pub mod error;
-pub mod judge;
 pub mod model;
 pub mod recipe;
 pub mod run;

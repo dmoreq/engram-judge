@@ -3,15 +3,17 @@
 //! process spawn and Metal warm-up from multi-call sessions.
 //!
 //! Protocol: one NDJSON request per stdin line (`{"text_a": "...",
-//! "text_b": "..."}`), one NDJSON verdict line per request on stdout, flushed
-//! immediately. EOF ends the session with exit 0. A malformed line answers
-//! with a `decision: "error"` verdict and keeps the session alive — one bad
-//! request must never kill the pipe for the callers behind it.
+//! "text_b": "..."}` or `{"text": "..."}`), one NDJSON verdict line per
+//! request on stdout, flushed immediately. EOF ends the session with exit 0. A
+//! malformed line answers with a `decision: "error"` verdict and keeps the
+//! session alive — one bad request must never kill the pipe for the callers
+//! behind it.
 
-use std::io::{BufRead, Write};
+use std::io::Write;
 
 use serde_json::json;
 
+use crate::batch::read_bounded;
 use crate::bi_encoder::BiEncoder;
 use crate::error::{Error, Result};
 
@@ -34,8 +36,7 @@ pub fn parse_request(line: &str) -> Result<ServeRequest> {
     }
     if line.len() > MAX_LINE_BYTES {
         return Err(Error::Input(format!(
-            "request line exceeds the {}-byte cap",
-            MAX_LINE_BYTES
+            "request line exceeds the {MAX_LINE_BYTES}-byte cap"
         )));
     }
     let request: ServeRequest =
@@ -68,58 +69,40 @@ pub fn run(encoder: &mut BiEncoder) -> Result<()> {
     let mut out = stdout.lock();
     let mut raw = Vec::new();
     loop {
-        raw.clear();
-        let read = read_line_capped(&mut reader, &mut raw)?;
+        let (read, exceeded) = read_bounded(&mut reader, Some(b'\n'), MAX_LINE_BYTES, &mut raw)?;
         if read == 0 {
             return Ok(());
         }
-        let line = String::from_utf8_lossy(&raw);
-        let verdict = match parse_request(line.trim()) {
-            Ok(ServeRequest::Similarity { text_a, text_b }) => {
-                serde_json::to_value(encoder.similarity(&text_a, &text_b)?)?
-            }
-            Ok(ServeRequest::Embed { text }) => {
-                serde_json::to_value(encoder.embed_verdict(&text, None)?)?
-            }
-            Err(err) => json!({
-                "decision": "error",
-                "error": err.to_string(),
-            }),
+        let verdict = if exceeded {
+            error_verdict(&format!(
+                "request line exceeds the {MAX_LINE_BYTES}-byte cap"
+            ))
+        } else {
+            let line = String::from_utf8_lossy(&raw);
+            dispatch_line(encoder, line.trim())?
         };
         writeln!(out, "{verdict}")?;
         out.flush()?;
     }
 }
 
-/// Read one line with a byte cap: past the cap the line is consumed and
-/// returned truncated rather than growing the buffer without limit.
-fn read_line_capped(reader: &mut impl BufRead, bytes: &mut Vec<u8>) -> std::io::Result<usize> {
-    let mut read = 0usize;
-    bytes.clear();
-    loop {
-        let available = reader.fill_buf()?;
-        if available.is_empty() {
-            return Ok(read);
+fn dispatch_line(encoder: &mut BiEncoder, line: &str) -> Result<serde_json::Value> {
+    match parse_request(line) {
+        Ok(ServeRequest::Similarity { text_a, text_b }) => {
+            Ok(serde_json::to_value(encoder.similarity(&text_a, &text_b)?)?)
         }
-        match available.iter().position(|&b| b == b'\n') {
-            Some(newline) => {
-                read += newline + 1;
-                if read <= MAX_LINE_BYTES {
-                    bytes.extend_from_slice(&available[..newline]);
-                }
-                reader.consume(newline + 1);
-                return Ok(read);
-            }
-            None => {
-                read += available.len();
-                if read <= MAX_LINE_BYTES {
-                    bytes.extend_from_slice(available);
-                }
-                let len = available.len();
-                reader.consume(len);
-            }
+        Ok(ServeRequest::Embed { text }) => {
+            Ok(serde_json::to_value(encoder.embed_verdict(&text, None)?)?)
         }
+        Err(err) => Ok(error_verdict(&err.to_string())),
     }
+}
+
+fn error_verdict(message: &str) -> serde_json::Value {
+    json!({
+        "decision": "error",
+        "error": message,
+    })
 }
 
 #[cfg(test)]

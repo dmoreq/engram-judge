@@ -28,7 +28,7 @@ no daemon.
 | BigCloneBench F1 | 0.9592 (F32 baseline 0.9618, delta -0.0026) |
 | Embedding cosine to F32 | 0.9569 |
 | p50 latency | 40 ms short pair, 133 ms at BigCloneBench length (Apple Metal) |
-| Peak RSS | ~1.6 GB (Metal unified memory, weights dequantised at load) |
+| Peak RSS | ~1.6 GB (Metal unified memory with `--dtype f16`, weights dequantised at load) |
 
 ## Usage
 
@@ -51,7 +51,8 @@ side and compare with a dot product.
 | `model.safetensors` | INT4 group-64 weights: `*.q4` (packed nibbles) plus `*.scale` per group |
 | `encoder/config.json` | ModernBERT hyper-parameters |
 | `tokenizer/tokenizer.json` | BPE tokenizer, CLS pooling |
-| `lazy.json` | Runtime manifest: weight prefix, pooling mode, head layers |
+| `lazy.json` | Runtime manifest: checkpoint name, weight prefix, and pooling mode |
+| `recipe.json` | Optional calibration threshold; pass via `--recipe` (auto-passed by `engram`) |
 
 Load with `eg-judge similarity --model <this directory>`; the loader dequantises at load.
 
@@ -79,4 +80,5 @@ attribution below.
 - Near-miss pairs, which differ by one operator, score F1 0.7139. The pooled vector erases that
   difference; use a token or AST diff for that band.
 - BigCloneBench is Java. Performance on Python, Rust and TypeScript is unmeasured.
-- INT4 reduces the file, not the arithmetic: inference runs at the dequantised F16 width.
+- INT4 reduces the file, not the arithmetic: weights are dequantised at load to the selected
+  `--dtype` (`f32` by default; pass `--dtype f16` for the F16 floor).

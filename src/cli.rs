@@ -37,60 +37,6 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Decide whether two code snippets implement the same algorithm
-    JudgeDuplicate {
-        /// Snippet A passed inline
-        #[arg(long, value_name = "CODE", conflicts_with = "code_a_file")]
-        code_a: Option<String>,
-        /// Snippet B passed inline
-        #[arg(long, value_name = "CODE", conflicts_with = "code_b_file")]
-        code_b: Option<String>,
-        /// Read snippet A from a file
-        #[arg(long, value_name = "FILE")]
-        code_a_file: Option<PathBuf>,
-        /// Read snippet B from a file
-        #[arg(long, value_name = "FILE")]
-        code_b_file: Option<PathBuf>,
-        /// Read NDJSON pairs from stdin (one pair per line)
-        #[arg(
-            long,
-            conflicts_with_all = ["code_a", "code_b", "code_a_file", "code_b_file"]
-        )]
-        stdin: bool,
-        /// Decision threshold for P(duplicate); overrides the recipe
-        #[arg(long, value_name = "P")]
-        threshold: Option<f32>,
-        /// Include the raw option logits in the JSON line
-        #[arg(long)]
-        with_logits: bool,
-    },
-    /// Decide whether a new memory note supersedes an old one
-    JudgeSupersede {
-        /// Old note passed inline
-        #[arg(long, value_name = "TEXT", conflicts_with = "old_note_file")]
-        old_note: Option<String>,
-        /// New note passed inline
-        #[arg(long, value_name = "TEXT", conflicts_with = "new_note_file")]
-        new_note: Option<String>,
-        /// Read the old note from a file
-        #[arg(long, value_name = "FILE")]
-        old_note_file: Option<PathBuf>,
-        /// Read the new note from a file
-        #[arg(long, value_name = "FILE")]
-        new_note_file: Option<PathBuf>,
-        /// Read NDJSON pairs from stdin (one pair per line)
-        #[arg(
-            long,
-            conflicts_with_all = ["old_note", "new_note", "old_note_file", "new_note_file"]
-        )]
-        stdin: bool,
-        /// Decision threshold for P(supersede); overrides the recipe
-        #[arg(long, value_name = "P")]
-        threshold: Option<f32>,
-        /// Include the raw option logits in the JSON line
-        #[arg(long)]
-        with_logits: bool,
-    },
     /// Compare two texts with a bi-encoder checkpoint (cosine similarity)
     Similarity {
         /// First text passed inline
@@ -115,7 +61,7 @@ pub enum Command {
         #[arg(long, value_name = "P")]
         threshold: Option<f32>,
         /// Token cap per side
-        #[arg(long, default_value_t = 512)]
+        #[arg(long, default_value_t = crate::bi_encoder::DEFAULT_BI_MAX_LEN)]
         max_len: usize,
     },
     /// Print the pooled, L2-normalised embedding of one text
@@ -130,10 +76,10 @@ pub enum Command {
         #[arg(long, conflicts_with_all = ["text", "text_file"])]
         stdin: bool,
         /// Token cap
-        #[arg(long, default_value_t = 512)]
+        #[arg(long, default_value_t = crate::bi_encoder::DEFAULT_BI_MAX_LEN)]
         max_len: usize,
     },
-    /// Run a corpus through the judge and report latency, F1 and ECE
+    /// Run a corpus through the judge and report latency and F1
     Bench {
         /// JSONL corpus: {"a": "...", "b": "...", "label": 0|1, "kind": "duplicate"|"supersede"}
         #[arg(long, value_name = "FILE")]
@@ -144,8 +90,8 @@ pub enum Command {
         /// Decision threshold used for precision, recall and F1
         #[arg(long, value_name = "P")]
         threshold: Option<f32>,
-        /// Token cap per side (bi-encoder checkpoints only)
-        #[arg(long, default_value_t = 512)]
+        /// Token cap per side
+        #[arg(long, default_value_t = crate::bi_encoder::DEFAULT_BI_MAX_LEN)]
         max_len: usize,
         /// Write the report JSON to this file as well as stdout
         #[arg(long, value_name = "FILE")]
@@ -155,7 +101,7 @@ pub enum Command {
     /// verdict line, repeated until EOF)
     Serve {
         /// Token cap per side
-        #[arg(long, default_value_t = 512)]
+        #[arg(long, default_value_t = crate::bi_encoder::DEFAULT_BI_MAX_LEN)]
         max_len: usize,
     },
     /// Report the selected device and the loaded checkpoint

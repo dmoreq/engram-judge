@@ -1,7 +1,7 @@
 //! Checkpoint configuration: the encoder block of `encoder/config.json` plus `lazy.json`.
 //!
 //! The runtime never reads the Hub. Every field it needs is either in the HuggingFace encoder
-//! config shipped next to the weights or in the small `lazy.json` that `export_laya.py` writes.
+//! config shipped next to the weights or in the small `lazy.json` metadata file.
 
 use std::path::Path;
 
@@ -104,30 +104,12 @@ impl EncoderConfig {
 #[derive(Debug, Clone, Deserialize)]
 pub struct LazyMeta {
     pub checkpoint: String,
-    #[serde(default = "default_head_layers")]
-    pub head_layers: usize,
-    #[serde(default = "default_temperature")]
-    pub temperature: [f32; 3],
-    #[serde(default = "default_qtype_noul")]
-    pub qtype_noul: u32,
-    /// Weight prefix in `model.safetensors`: `encoder` for Laya, `model` for a plain ModernBERT.
+    /// Weight prefix in `model.safetensors`: `encoder` or `model` for ModernBERT.
     #[serde(default)]
     pub weight_prefix: Option<String>,
     /// `cls` or `mean` pooling for the bi-encoder path.
     #[serde(default)]
     pub pooling: Option<String>,
-}
-
-fn default_head_layers() -> usize {
-    2
-}
-
-fn default_temperature() -> [f32; 3] {
-    [1.0, 1.0, 1.0]
-}
-
-fn default_qtype_noul() -> u32 {
-    2
 }
 
 #[derive(Debug, Clone)]
@@ -162,13 +144,5 @@ impl ModelConfig {
 
     pub fn prefix(&self) -> &str {
         self.meta.weight_prefix.as_deref().unwrap_or("encoder")
-    }
-
-    pub fn has_head(&self) -> bool {
-        self.meta.head_layers > 0
-    }
-
-    pub fn temperature_noul(&self) -> f32 {
-        self.meta.temperature[self.meta.qtype_noul as usize % 3]
     }
 }
