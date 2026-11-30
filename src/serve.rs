@@ -13,7 +13,7 @@ use std::io::Write;
 
 use serde_json::json;
 
-use crate::batch::read_bounded;
+use crate::batch::{read_bounded, validate_pair, validate_text, PairPayload, TextPayload};
 use crate::bi_encoder::BiEncoder;
 use crate::error::{Error, Result};
 
@@ -24,8 +24,8 @@ const MAX_LINE_BYTES: usize = 256 * 1024;
 #[derive(Debug, serde::Deserialize)]
 #[serde(untagged)]
 pub enum ServeRequest {
-    Similarity { text_a: String, text_b: String },
-    Embed { text: String },
+    Similarity(PairPayload),
+    Embed(TextPayload),
 }
 
 /// Parse and validate one request line without touching the model: pure
@@ -42,19 +42,8 @@ pub fn parse_request(line: &str) -> Result<ServeRequest> {
     let request: ServeRequest =
         serde_json::from_str(line).map_err(|e| Error::Input(format!("request line: {e}")))?;
     match &request {
-        ServeRequest::Similarity { text_a, text_b } => {
-            if text_a.trim().is_empty() {
-                return Err(Error::Input("the first text is empty".into()));
-            }
-            if text_b.trim().is_empty() {
-                return Err(Error::Input("the second text is empty".into()));
-            }
-        }
-        ServeRequest::Embed { text } => {
-            if text.trim().is_empty() {
-                return Err(Error::Input("the text is empty".into()));
-            }
-        }
+        ServeRequest::Similarity(pair) => validate_pair(&pair.text_a, &pair.text_b)?,
+        ServeRequest::Embed(item) => validate_text(&item.text)?,
     }
     Ok(request)
 }
@@ -88,12 +77,12 @@ pub fn run(encoder: &mut BiEncoder) -> Result<()> {
 
 fn dispatch_line(encoder: &mut BiEncoder, line: &str) -> Result<serde_json::Value> {
     match parse_request(line) {
-        Ok(ServeRequest::Similarity { text_a, text_b }) => {
-            Ok(serde_json::to_value(encoder.similarity(&text_a, &text_b)?)?)
-        }
-        Ok(ServeRequest::Embed { text }) => {
-            Ok(serde_json::to_value(encoder.embed_verdict(&text, None)?)?)
-        }
+        Ok(ServeRequest::Similarity(pair)) => Ok(serde_json::to_value(
+            encoder.similarity(&pair.text_a, &pair.text_b)?,
+        )?),
+        Ok(ServeRequest::Embed(item)) => Ok(serde_json::to_value(
+            encoder.embed_verdict(&item.text, None)?,
+        )?),
         Err(err) => Ok(error_verdict(&err.to_string())),
     }
 }
@@ -141,11 +130,11 @@ mod tests {
     fn valid_request_parses_both_sides() {
         let request = parse_request("{\"text_a\":\"a1\",\"text_b\":\"b1\"}").unwrap();
         match request {
-            ServeRequest::Similarity { text_a, text_b } => {
-                assert_eq!(text_a, "a1");
-                assert_eq!(text_b, "b1");
+            ServeRequest::Similarity(pair) => {
+                assert_eq!(pair.text_a, "a1");
+                assert_eq!(pair.text_b, "b1");
             }
-            ServeRequest::Embed { .. } => panic!("expected Similarity"),
+            ServeRequest::Embed(_) => panic!("expected Similarity"),
         }
     }
 
@@ -153,8 +142,8 @@ mod tests {
     fn valid_embed_request_parses() {
         let request = parse_request("{\"text\":\"hello\"}").unwrap();
         match request {
-            ServeRequest::Embed { text } => assert_eq!(text, "hello"),
-            ServeRequest::Similarity { .. } => panic!("expected Embed"),
+            ServeRequest::Embed(item) => assert_eq!(item.text, "hello"),
+            ServeRequest::Similarity(_) => panic!("expected Embed"),
         }
     }
 }

@@ -4,22 +4,11 @@ use candle_core::Device;
 
 use crate::error::{Error, Result};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub enum DevicePreference {
     Auto,
     Cpu,
     Metal,
-}
-
-impl DevicePreference {
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "auto" => Some(Self::Auto),
-            "cpu" => Some(Self::Cpu),
-            "metal" => Some(Self::Metal),
-            _ => None,
-        }
-    }
 }
 
 pub struct DeviceChoice {

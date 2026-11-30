@@ -18,8 +18,10 @@ fn help_lists_bi_encoder_subcommands() {
     assert!(text.contains("similarity"), "{text}");
     assert!(text.contains("embed"), "{text}");
     assert!(text.contains("serve"), "{text}");
-    assert!(text.contains("bench"), "{text}");
     assert!(text.contains("device-info"), "{text}");
+    assert!(!text.contains("bench"), "{text}");
+    assert!(!text.contains("--device-info"), "{text}");
+    assert!(text.contains("[default: f16]"), "{text}");
     assert!(!text.contains("judge-duplicate"), "{text}");
     assert!(!text.contains("judge-supersede"), "{text}");
 }
@@ -167,7 +169,7 @@ fn bad_device_is_usage_error() {
         .args(["device-info", "--device", "tpu"])
         .output()
         .expect("run");
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.status.code(), Some(2));
 }
 
 #[test]
